@@ -14,15 +14,25 @@ interface Handler {
 	match: (url: string) => boolean;
 	status: number;
 	body?: unknown;
+	/** true = 请求永远不响应（模拟网络挂起）。 */
+	hang?: boolean;
 }
 
 function installFetch(handlers: Handler[], log: string[] = []): () => void {
 	const original = globalThis.fetch;
+	const hangResolvers: Array<() => void> = [];
 	globalThis.fetch = (async (input: Request | URL | string) => {
 		const url = String(input instanceof Request ? input.url : input);
 		log.push(url);
 		for (const handler of handlers) {
 			if (!handler.match(url)) continue;
+			if (handler.hang) {
+				return new Promise<Response>((resolve) => {
+					hangResolvers.push(() =>
+						resolve(new Response('{}', { status: 599 }))
+					);
+				});
+			}
 			const result = { status: handler.status, body: handler.body };
 			if (result) {
 				return new Response(JSON.stringify(result.body), {
@@ -35,6 +45,8 @@ function installFetch(handlers: Handler[], log: string[] = []): () => void {
 	}) as typeof fetch;
 	return () => {
 		globalThis.fetch = original;
+		// 放掉挂起的请求，避免事件循环残留 pending promise。
+		for (const release of hangResolvers.splice(0)) release();
 	};
 }
 
@@ -445,4 +457,25 @@ Deno.test('groupSubtitleParagraphs：停顿切段、超长切段、时间格式'
 	// 时间格式：小时进位。
 	assert.equal(positionLabel(321), '5:21');
 	assert.equal(positionLabel(3725), '1:02:05');
+});
+
+Deno.test('网络挂起：请求超时中止本轮（不永久卡死 poll）', async () => {
+	const restore = installFetch([
+		{
+			// BV1a 的详情接口永远不响应，模拟网络挂起。
+			match: (url: string) => url.includes('/x/web-interface/view?bvid=BV1a'),
+			status: 0,
+			body: undefined,
+			hang: true,
+		},
+		...standardHandlers(),
+	]);
+	try {
+		await assert.rejects(
+			() => collect(runSync(ctx({}, { timeout_ms: 200 }))),
+			/TimeoutError|aborted|超时/,
+		);
+	} finally {
+		restore();
+	}
 });

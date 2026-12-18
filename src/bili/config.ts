@@ -5,6 +5,8 @@ export interface NormalizedConfig {
 	sessdata: string;
 	includeSubtitles: boolean;
 	maxVideosPerPoll: number;
+	/** 单请求硬超时毫秒（未在 manifest 暴露；测试/调优用）。 */
+	timeoutMs: number;
 }
 
 function clampInt(
@@ -32,5 +34,6 @@ export function normalizeConfig(raw: unknown): NormalizedConfig {
 		sessdata,
 		includeSubtitles: config.include_subtitles !== false,
 		maxVideosPerPoll: clampInt(config.max_videos_per_poll, 30, 1, 200),
+		timeoutMs: clampInt(config.timeout_ms, 20_000, 100, 60_000),
 	};
 }

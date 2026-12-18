@@ -34,6 +34,40 @@ async function pace(signal?: AbortSignal): Promise<void> {
 export interface BiliOptions {
 	sessdata: string;
 	signal?: AbortSignal;
+	/** 单请求硬超时毫秒数（默认 20s；测试可调小）。 */
+	timeoutMs?: number;
+}
+
+/** 单请求硬超时：任何一次网络挂起都不能拖死整轮 poll（Gety 里表现为永远 updating）。 */
+const REQUEST_TIMEOUT_MS = 20_000;
+
+/**
+ * 带硬超时的 fetch：Promise.race 保证即使传输层永不结算也按时拒绝
+ * （AbortSignal 只能取消真 fetch，包不住挂死的传输）。
+ */
+async function fetchWithTimeout(
+	url: string | URL,
+	init: RequestInit,
+	options: BiliOptions,
+): Promise<Response> {
+	const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+	const timeout = AbortSignal.timeout(timeoutMs);
+	const signal = options.signal
+		? AbortSignal.any([options.signal, timeout])
+		: timeout;
+	return await Promise.race([
+		fetch(url, { ...init, signal }),
+		new Promise<never>((_, reject) => {
+			timeout.addEventListener('abort', () => {
+				reject(
+					new DOMException(
+						`B 站请求超过 ${timeoutMs}ms 无响应，本轮中止；下个调度周期会自动重试。`,
+						'TimeoutError',
+					),
+				);
+			}, { once: true });
+		}),
+	]);
 }
 
 /** GET 一个 B 站 API 端点，校验 code 字段并返回 data。 */
@@ -47,15 +81,14 @@ export async function biliGet<T>(
 	for (const [key, value] of Object.entries(params)) {
 		url.searchParams.set(key, value);
 	}
-	const response = await fetch(url, {
+	const response = await fetchWithTimeout(url, {
 		headers: {
 			Cookie: `SESSDATA=${options.sessdata}`,
 			Referer: 'https://www.bilibili.com/',
 			'User-Agent':
 				'Mozilla/5.0 (Windows NT 10.0; Win64; x64) GetyConnector/0.1',
 		},
-		signal: options.signal,
-	});
+	}, options);
 	const remaining = response.headers.get('x-ratelimit-remaining');
 	const body = await response.json().catch(() => null) as
 		| { code?: number; message?: string; data?: T }
@@ -346,13 +379,12 @@ export async function fetchSubtitleSegments(
 	if (!url) return [];
 	const subtitleUrl = url.startsWith('//') ? `https:${url}` : url;
 	await pace(options.signal);
-	const response = await fetch(subtitleUrl, {
+	const response = await fetchWithTimeout(subtitleUrl, {
 		headers: {
 			Cookie: `SESSDATA=${options.sessdata}`,
 			Referer: 'https://www.bilibili.com/',
 		},
-		signal: options.signal,
-	});
+	}, options);
 	const json = await response.json().catch(() => null) as
 		| { body?: Array<{ from?: number; to?: number; content?: string }> }
 		| null;

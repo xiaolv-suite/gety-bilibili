@@ -40,9 +40,14 @@ interface RoundStats {
 	failed: number;
 }
 
-/** 单视频失败不中断整轮；只有认证/限流这类全局性错误才向上抛。 */
+/** 单视频失败不中断整轮；认证/限流/网络超时这类全局性错误向上抛（本轮中止，下周期重试）。 */
 function rethrowFatal(error: unknown): void {
-	if (error instanceof AuthError || error instanceof RateLimitError) {
+	const isTimeout = error instanceof DOMException &&
+		error.name === 'TimeoutError';
+	if (
+		error instanceof AuthError || error instanceof RateLimitError ||
+		isTimeout
+	) {
 		throw error;
 	}
 }
@@ -84,7 +89,11 @@ async function* runSyncInner(
 		unchanged: 0,
 		failed: 0,
 	};
-	const opts = { sessdata: config.sessdata, signal };
+	const opts = {
+		sessdata: config.sessdata,
+		signal,
+		timeoutMs: config.timeoutMs,
+	};
 
 	// 1. 账号与收藏夹清单。
 	const mid = await fetchSelfMid(opts);
@@ -283,12 +292,14 @@ async function syncVideo(
 	const info = await fetchVideoInfo(bvid, {
 		sessdata: config.sessdata,
 		signal,
+		timeoutMs: config.timeoutMs,
 	});
 	let subtitleSegments: SubtitleSeg[] = [];
 	if (config.includeSubtitles) {
 		subtitleSegments = await fetchSubtitleSegments(bvid, info.cid, {
 			sessdata: config.sessdata,
 			signal,
+			timeoutMs: config.timeoutMs,
 		});
 	}
 	// 拉取成功才动状态：失败时保留原 lr/rc，退避由 fails 备忘负责。

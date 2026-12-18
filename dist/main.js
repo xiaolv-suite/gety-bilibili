@@ -16,7 +16,8 @@ function normalizeConfig(raw) {
   return {
     sessdata,
     includeSubtitles: config.include_subtitles !== false,
-    maxVideosPerPoll: clampInt(config.max_videos_per_poll, 30, 1, 200)
+    maxVideosPerPoll: clampInt(config.max_videos_per_poll, 30, 1, 200),
+    timeoutMs: clampInt(config.timeout_ms, 2e4, 100, 6e4)
   };
 }
 
@@ -270,20 +271,41 @@ async function pace(signal) {
   }
   lastCallAt = Date.now();
 }
+var REQUEST_TIMEOUT_MS = 2e4;
+async function fetchWithTimeout(url, init, options) {
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([
+    options.signal,
+    timeout
+  ]) : timeout;
+  return await Promise.race([
+    fetch(url, {
+      ...init,
+      signal
+    }),
+    new Promise((_, reject) => {
+      timeout.addEventListener("abort", () => {
+        reject(new DOMException(`B \u7AD9\u8BF7\u6C42\u8D85\u8FC7 ${timeoutMs}ms \u65E0\u54CD\u5E94\uFF0C\u672C\u8F6E\u4E2D\u6B62\uFF1B\u4E0B\u4E2A\u8C03\u5EA6\u5468\u671F\u4F1A\u81EA\u52A8\u91CD\u8BD5\u3002`, "TimeoutError"));
+      }, {
+        once: true
+      });
+    })
+  ]);
+}
 async function biliGet(path, params, options) {
   await pace(options.signal);
   const url = new URL(API_BASE + path);
   for (const [key, value] of Object.entries(params)) {
     url.searchParams.set(key, value);
   }
-  const response = await fetch(url, {
+  const response = await fetchWithTimeout(url, {
     headers: {
       Cookie: `SESSDATA=${options.sessdata}`,
       Referer: "https://www.bilibili.com/",
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GetyConnector/0.1"
-    },
-    signal: options.signal
-  });
+    }
+  }, options);
   const remaining = response.headers.get("x-ratelimit-remaining");
   const body = await response.json().catch(() => null);
   if (!body || typeof body.code !== "number") {
@@ -466,13 +488,12 @@ async function fetchSubtitleSegments(bvid, cid, options) {
   if (!url) return [];
   const subtitleUrl = url.startsWith("//") ? `https:${url}` : url;
   await pace(options.signal);
-  const response = await fetch(subtitleUrl, {
+  const response = await fetchWithTimeout(subtitleUrl, {
     headers: {
       Cookie: `SESSDATA=${options.sessdata}`,
       Referer: "https://www.bilibili.com/"
-    },
-    signal: options.signal
-  });
+    }
+  }, options);
   const json = await response.json().catch(() => null);
   return (json?.body ?? []).map((item) => ({
     from: Number(item.from ?? 0),
@@ -598,7 +619,8 @@ function renderStatusDoc(state, fallbackNow) {
 var BATCH_SIZE = 50;
 var REFRESH_MIN_INTERVAL_MS = 30 * 60 * 1e3;
 function rethrowFatal(error) {
-  if (error instanceof AuthError || error instanceof RateLimitError) {
+  const isTimeout = error instanceof DOMException && error.name === "TimeoutError";
+  if (error instanceof AuthError || error instanceof RateLimitError || isTimeout) {
     throw error;
   }
 }
@@ -635,7 +657,8 @@ async function* runSyncInner(ctx, nowIso) {
   };
   const opts = {
     sessdata: config.sessdata,
-    signal
+    signal,
+    timeoutMs: config.timeoutMs
   };
   const mid = await fetchSelfMid(opts);
   const folders = await fetchFavFolders(mid, opts);
@@ -784,13 +807,15 @@ async function syncVideo(ctx, bvid, favTime, updates, stats, options) {
   if (signal.aborted) return;
   const info = await fetchVideoInfo(bvid, {
     sessdata: config.sessdata,
-    signal
+    signal,
+    timeoutMs: config.timeoutMs
   });
   let subtitleSegments = [];
   if (config.includeSubtitles) {
     subtitleSegments = await fetchSubtitleSegments(bvid, info.cid, {
       sessdata: config.sessdata,
-      signal
+      signal,
+      timeoutMs: config.timeoutMs
     });
   }
   const entry = state.videos[bvid] ?? {
