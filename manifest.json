@@ -1,0 +1,66 @@
+{
+	"id": "xiaolv-bilibili",
+	"name": "Bilibili 收藏",
+	"version": "0.1.0",
+	"min_gety_app_version": "0.7.0",
+	"sync_version": 1,
+	"capabilities": [
+		"data-source"
+	],
+	"entry": "dist/main.js",
+	"icon": "icon.svg",
+	"description": "只读同步 B 站收藏夹：视频标题、UP 主、简介、时长、收藏时间与字幕全文索引为可检索 Markdown，按收藏时间增量、分轮预算、温和限速。Read-only sync of Bilibili favorite videos as searchable Markdown.",
+	"author": {
+		"name": "xiaolv-suite",
+		"url": "https://github.com/xiaolv-suite"
+	},
+	"schedule": {
+		"strategy": "interval",
+		"interval_seconds": 3600
+	},
+	"permissions": {
+		"net": [
+			"api.bilibili.com:443",
+			"aisubtitle.hdslb.com:443"
+		]
+	},
+	"config": {
+		"fields": [
+			{
+				"id": "sessdata",
+				"title": "B 站 SESSDATA Cookie",
+				"type": "password",
+				"required": true,
+				"placeholder": "浏览器 F12 → Application → Cookies → bilibili.com → SESSDATA",
+				"description": "用于读取你的收藏夹列表与视频字幕（只读 GET）。Cookie 过期后连接器会给出明确提示，届时到浏览器重新复制即可。"
+			},
+			{
+				"id": "include_subtitles",
+				"title": "收录视频字幕",
+				"type": "checkbox",
+				"default_value": true,
+				"description": "有字幕（含 AI 字幕）的视频把字幕全文编入文档，视频内容可全文检索；关闭后只收录标题/简介等元信息。"
+			},
+			{
+				"id": "max_videos_per_poll",
+				"title": "每轮最多处理视频数",
+				"type": "number",
+				"default_value": 30,
+				"placeholder": "30",
+				"description": "1–200。首轮全量自动分轮；存量视频的内容刷新也共用该预算。"
+			}
+		]
+	},
+	"schema": {
+		"extra_gety_indexed_fields": [
+			{
+				"field": "owner",
+				"strategy": "fast_text"
+			},
+			{
+				"field": "bvid",
+				"strategy": "fast_text"
+			}
+		]
+	}
+}

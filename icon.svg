@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img"
+	aria-label="Bilibili Favorites">
+	<rect width="64" height="64" rx="14" fill="#FB7299" />
+	<rect x="12" y="20" width="40" height="30" rx="6" fill="none" stroke="#FFFFFF" stroke-width="3" />
+	<path d="M18 14l8 6M46 14l-8 6" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" />
+	<circle cx="24" cy="33" r="2.5" fill="#FFFFFF" />
+	<circle cx="40" cy="33" r="2.5" fill="#FFFFFF" />
+	<path d="M27 41c2.5 2.5 7.5 2.5 10 0" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" />
+</svg>

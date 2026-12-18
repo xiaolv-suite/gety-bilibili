@@ -1,0 +1,19 @@
+{
+  "version": "5",
+  "specifiers": {
+    "jsr:@std/cli@1.0.32": "1.0.32",
+    "jsr:@std/semver@1.0.8": "1.0.8",
+    "jsr:@zip-js/zip-js@2.23.0": "2.23.0"
+  },
+  "jsr": {
+    "@std/cli@1.0.32": {
+      "integrity": "188b3a100d6202d64e3f5bd3d799c7fa4f6d77f92cc65eb7f641c1fa0aa92a66"
+    },
+    "@std/semver@1.0.8": {
+      "integrity": "dc830e8b8b6a380c895d53fbfd1258dc253704ca57bbe1629ac65fd7830179b7"
+    },
+    "@zip-js/zip-js@2.23.0": {
+      "integrity": "d69cba3ef26191df72b752fa82db944520ac00330446db9ac80c795b8e6682d7"
+    }
+  }
+}
