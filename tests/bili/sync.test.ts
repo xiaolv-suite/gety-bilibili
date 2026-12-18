@@ -103,7 +103,7 @@ function standardHandlers(videoExtra: Record<string, unknown> = {}): Handler[] {
 					bvid: 'BV1a',
 					title: '视频一',
 					desc: '这是简介',
-					owner: { name: 'UP主甲' },
+					owner: { name: 'UP主甲', mid: 777 },
 					duration: 321,
 					pubdate: 1699000000,
 					cid: 111,
@@ -205,7 +205,16 @@ Deno.test('首同步：两个收藏视频 → 两条文档（含字幕全文与�
 		);
 		assert.ok(one && one.kind === 'upsert');
 		assert.equal(one.doc.title, '视频一');
-		assert.ok(one.doc.content?.includes('UP 主：UP主甲'));
+		assert.ok(
+			one.doc.content?.includes(
+				'UP 主：[UP主甲](https://space.bilibili.com/777)',
+			),
+			'UP 主应是可点的空间链接',
+		);
+		assert.equal(
+			(one.doc.metadata as Record<string, unknown>).owner_mid,
+			777,
+		);
 		assert.ok(one.doc.content?.includes('5:21'));
 		assert.ok(one.doc.content?.includes('字幕第一句'));
 		// 原帖链接与字幕分段（停顿 >2.5s 切段）+ 时间戳深链。
@@ -439,7 +448,7 @@ Deno.test('groupSubtitleParagraphs：停顿切段、超长切段、时间格式'
 	assert.equal(paras[0].at, 0);
 	assert.equal(paras[1].text, 'cccc');
 	assert.equal(paras[1].at, 10);
-	// 段内超 280 字 → 强制切段。
+	// 段内超 120 字 → 强制切段。
 	const long = Array.from(
 		{ length: 60 },
 		(_, i) => ({ from: i * 1.0, to: i * 1.0 + 0.9, text: 'x'.repeat(10) }),
@@ -447,11 +456,11 @@ Deno.test('groupSubtitleParagraphs：停顿切段、超长切段、时间格式'
 	const longParas = groupSubtitleParagraphs(long);
 	assert.ok(longParas.length > 1, '超长应切成多段');
 	assert.ok(
-		longParas.slice(0, -1).every((p) => p.text.length >= 280),
+		longParas.slice(0, -1).every((p) => p.text.length >= 120),
 		'除末段外每段都到阈值才切',
 	);
 	assert.ok(
-		longParas.every((p) => p.text.length <= 289),
+		longParas.every((p) => p.text.length <= 129),
 		'单段最多超阈值为一条字幕长度',
 	);
 	// 时间格式：小时进位。

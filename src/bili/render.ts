@@ -40,14 +40,14 @@ function videoUrl(bvid: string, tSeconds?: number): string {
 }
 
 /**
- * 字幕段 → 可读段落：按停顿（句间 >2.5 秒）或每段 ≥280 字切分；
- * AI 字幕原文无标点，分段是唯一的可读性手段；段首时间戳深链可在 B 站直接跳到该位置。
+ * 字幕段 → 可读段落：按停顿（句间 >2.5 秒）或每段 ≥120 字切分；
+ * AI 字幕原文无标点，短段落 + 时间戳锚点是可读性的关键；段首时间戳深链可在 B 站直接跳到该位置。
  */
 export function groupSubtitleParagraphs(
 	segments: SubtitleSeg[],
 ): Array<{ at: number; text: string }> {
 	const GAP_SECONDS = 2.5;
-	const MAX_PARA_CHARS = 280;
+	const MAX_PARA_CHARS = 120;
 	const paragraphs: Array<{ at: number; text: string }> = [];
 	let lastTo: number | null = null;
 	for (const seg of segments) {
@@ -66,6 +66,9 @@ export function groupSubtitleParagraphs(
 	return paragraphs;
 }
 
+/** 章节粒度：字幕全文每 5 分钟一个 ### 标题，作为阅读目录。 */
+const CHAPTER_SECONDS = 300;
+
 export interface RenderedVideo {
 	id: string;
 	title: string;
@@ -81,14 +84,18 @@ export function renderVideoDoc(
 		title: string;
 		desc: string;
 		owner: string;
+		ownerMid?: number;
 		durationSeconds: number;
 		favTime: number;
 	},
 	subtitleSegments: SubtitleSeg[],
 ): RenderedVideo {
 	const parts: string[] = [`# ${info.title}`, ''];
+	const upLink = info.ownerMid
+		? `[${info.owner || '未知'}](https://space.bilibili.com/${info.ownerMid})`
+		: (info.owner || '未知');
 	parts.push(
-		`- UP 主：${info.owner || '未知'}`,
+		`- UP 主：${upLink}`,
 		`- 时长：${positionLabel(info.durationSeconds)}`,
 		`- 收藏：${(toRfc3339(info.favTime) ?? '未知').slice(0, 10)}`,
 		`- 链接：[▶ 在 B 站打开](${videoUrl(info.bvid)})`,
@@ -102,10 +109,16 @@ export function renderVideoDoc(
 			'',
 			'## 字幕全文',
 			'',
-			'> B 站 AI 字幕识别原文（无标点）；已按停顿分段，点段首时间戳跳到视频对应位置。',
+			'> B 站字幕原文（AI 识别稿无标点）；已按停顿分段，点段首时间戳跳到视频对应位置。',
 			'',
 		);
+		let chapter: number | null = null;
 		for (const paragraph of paragraphs) {
+			// 每 5 分钟一个章节标题，作为长视频的阅读目录。
+			if (chapter == null || paragraph.at - chapter >= CHAPTER_SECONDS) {
+				chapter = paragraph.at;
+				parts.push(`### ${positionLabel(chapter)}`, '');
+			}
 			const label = positionLabel(paragraph.at);
 			const link = `**[${label}](${videoUrl(info.bvid, paragraph.at)})**`;
 			parts.push(`${link} ${paragraph.text}`, '');
@@ -125,6 +138,7 @@ export function renderVideoDoc(
 		metadata: {
 			bvid: info.bvid,
 			owner: info.owner || null,
+			owner_mid: info.ownerMid || null,
 		},
 		docUpdatedAt: toRfc3339(info.favTime),
 	};

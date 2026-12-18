@@ -329,6 +329,7 @@ export interface VideoInfo {
 	title: string;
 	desc: string;
 	owner: string;
+	ownerMid: number;
 	durationSeconds: number;
 	pubdateMs: number;
 	cid: number;
@@ -343,13 +344,13 @@ export async function fetchVideoInfo(
 		{ bvid },
 		options,
 	);
+	const owner = (data.owner as Record<string, unknown> | undefined) ?? {};
 	return {
 		bvid,
 		title: String(data.title ?? bvid),
 		desc: String(data.desc ?? ''),
-		owner: String(
-			(data.owner as Record<string, unknown> | undefined)?.name ?? '',
-		),
+		owner: String(owner.name ?? ''),
+		ownerMid: Number(owner.mid ?? 0),
 		durationSeconds: Number(data.duration ?? 0),
 		pubdateMs: Number(data.pubdate ?? 0) * 1000,
 		cid: Number(data.cid ?? 0),
@@ -372,10 +373,15 @@ export async function fetchSubtitleSegments(
 	if (!cid) return [];
 	const signed = await withWbi({ bvid, cid: String(cid) }, options);
 	const player = await biliGet<{
-		subtitle?: { subtitles?: Array<{ subtitle_url?: string }> };
+		subtitle?: {
+			subtitles?: Array<{ lan?: string; subtitle_url?: string }>;
+		};
 	}>('/x/player/wbi/v2', signed, options);
 	const list = player.subtitle?.subtitles ?? [];
-	const url = list[0]?.subtitle_url;
+	// 人工 CC 优先（通常带标点），否则用第一条（AI 识别稿）。
+	const track = list.find((s) => !(s.lan ?? '').startsWith('ai')) ??
+		list[0];
+	const url = track?.subtitle_url;
 	if (!url) return [];
 	const subtitleUrl = url.startsWith('//') ? `https:${url}` : url;
 	await pace(options.signal);

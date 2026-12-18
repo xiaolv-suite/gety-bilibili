@@ -312,6 +312,7 @@ async function syncVideo(
 			title: info.title,
 			desc: info.desc,
 			owner: info.owner,
+			ownerMid: info.ownerMid,
 			durationSeconds: info.durationSeconds,
 			favTime: favTime || Date.now(),
 		},
