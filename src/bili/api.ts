@@ -323,20 +323,27 @@ export async function fetchVideoInfo(
 	};
 }
 
-/** 取视频字幕全文（无字幕/拉取失败返回空串；字幕 JSON 在另一域名，带 Cookie 拉取）。 */
-export async function fetchSubtitleText(
+/** 字幕段：from/to 为视频内秒数，text 为该句原文。 */
+export interface SubtitleSeg {
+	from: number;
+	to: number;
+	text: string;
+}
+
+/** 取视频字幕时间轴（无字幕/拉取失败返回空数组；字幕 JSON 在另一域名，带 Cookie 拉取）。 */
+export async function fetchSubtitleSegments(
 	bvid: string,
 	cid: number,
 	options: BiliOptions,
-): Promise<string> {
-	if (!cid) return '';
+): Promise<SubtitleSeg[]> {
+	if (!cid) return [];
 	const signed = await withWbi({ bvid, cid: String(cid) }, options);
 	const player = await biliGet<{
 		subtitle?: { subtitles?: Array<{ subtitle_url?: string }> };
 	}>('/x/player/wbi/v2', signed, options);
 	const list = player.subtitle?.subtitles ?? [];
 	const url = list[0]?.subtitle_url;
-	if (!url) return '';
+	if (!url) return [];
 	const subtitleUrl = url.startsWith('//') ? `https:${url}` : url;
 	await pace(options.signal);
 	const response = await fetch(subtitleUrl, {
@@ -347,10 +354,13 @@ export async function fetchSubtitleText(
 		signal: options.signal,
 	});
 	const json = await response.json().catch(() => null) as
-		| { body?: Array<{ content?: string }> }
+		| { body?: Array<{ from?: number; to?: number; content?: string }> }
 		| null;
-	const lines = (json?.body ?? [])
-		.map((item) => (item.content ?? '').trim())
-		.filter(Boolean);
-	return lines.join('\n');
+	return (json?.body ?? [])
+		.map((item) => ({
+			from: Number(item.from ?? 0),
+			to: Number(item.to ?? 0),
+			text: (item.content ?? '').trim(),
+		}))
+		.filter((seg) => seg.text.length > 0);
 }

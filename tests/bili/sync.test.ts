@@ -4,7 +4,11 @@ import { md5Hex } from '../../src/bili/md5.ts';
 import { normalizeConfig } from '../../src/bili/config.ts';
 import { type BiliState, normalizeState } from '../../src/bili/state.ts';
 import { runSync } from '../../src/bili/sync.ts';
-import { toRfc3339 } from '../../src/bili/render.ts';
+import {
+	groupSubtitleParagraphs,
+	positionLabel,
+	toRfc3339,
+} from '../../src/bili/render.ts';
 
 interface Handler {
 	match: (url: string) => boolean;
@@ -129,7 +133,10 @@ function standardHandlers(videoExtra: Record<string, unknown> = {}): Handler[] {
 			body: {
 				code: 0,
 				data: { subtitles: [] },
-				body: [{ content: '字幕第一句' }],
+				body: [
+					{ from: 0, to: 2.0, content: '字幕第一句' },
+					{ from: 6, to: 8, content: '第二句在停顿之后' },
+				],
 			},
 		},
 	];
@@ -189,6 +196,25 @@ Deno.test('首同步：两个收藏视频 → 两条文档（含字幕全文与�
 		assert.ok(one.doc.content?.includes('UP 主：UP主甲'));
 		assert.ok(one.doc.content?.includes('5:21'));
 		assert.ok(one.doc.content?.includes('字幕第一句'));
+		// 原帖链接与字幕分段（停顿 >2.5s 切段）+ 时间戳深链。
+		assert.ok(
+			one.doc.content?.includes(
+				'[▶ 在 B 站打开](https://www.bilibili.com/video/BV1a)',
+			),
+			'头部应有可点击的 B 站原帖链接',
+		);
+		assert.ok(
+			one.doc.content?.includes(
+				'**[0:00](https://www.bilibili.com/video/BV1a)** 字幕第一句',
+			),
+			'段首应有 0:00 时间戳',
+		);
+		assert.ok(
+			one.doc.content?.includes(
+				'\n\n**[0:06](https://www.bilibili.com/video/BV1a?t=6)** 第二句在停顿之后',
+			),
+			'停顿 >2.5s 应切段并带 ?t= 深链',
+		);
 		const meta = one.doc.metadata as Record<string, unknown>;
 		assert.equal(meta.owner, 'UP主甲');
 		assert.equal(final.videos['BV1a'].n, '视频一');
@@ -387,4 +413,36 @@ Deno.test('失效视频（-404）：跳过不中断整轮，退避期内不再�
 Deno.test('toRfc3339：UTC 无漂移，非法输入 null', () => {
 	assert.equal(toRfc3339(0), null);
 	assert.equal(toRfc3339(1700000000000), '2023-11-14T22:13:20.000Z');
+});
+
+Deno.test('groupSubtitleParagraphs：停顿切段、超长切段、时间格式', () => {
+	const segs = [
+		{ from: 0, to: 3, text: 'aaaa' },
+		{ from: 3.5, to: 6, text: 'bbbb' }, // 无停顿 → 同段
+		{ from: 10, to: 12, text: 'cccc' }, // 间隔 4s > 2.5s → 新段
+	];
+	const paras = groupSubtitleParagraphs(segs);
+	assert.equal(paras.length, 2);
+	assert.equal(paras[0].text, 'aaaabbbb');
+	assert.equal(paras[0].at, 0);
+	assert.equal(paras[1].text, 'cccc');
+	assert.equal(paras[1].at, 10);
+	// 段内超 280 字 → 强制切段。
+	const long = Array.from(
+		{ length: 60 },
+		(_, i) => ({ from: i * 1.0, to: i * 1.0 + 0.9, text: 'x'.repeat(10) }),
+	);
+	const longParas = groupSubtitleParagraphs(long);
+	assert.ok(longParas.length > 1, '超长应切成多段');
+	assert.ok(
+		longParas.slice(0, -1).every((p) => p.text.length >= 280),
+		'除末段外每段都到阈值才切',
+	);
+	assert.ok(
+		longParas.every((p) => p.text.length <= 289),
+		'单段最多超阈值为一条字幕长度',
+	);
+	// 时间格式：小时进位。
+	assert.equal(positionLabel(321), '5:21');
+	assert.equal(positionLabel(3725), '1:02:05');
 });

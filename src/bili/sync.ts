@@ -8,9 +8,10 @@ import {
 	fetchFavFolders,
 	fetchFolderPage,
 	fetchSelfMid,
-	fetchSubtitleText,
+	fetchSubtitleSegments,
 	fetchVideoInfo,
 	RateLimitError,
+	type SubtitleSeg,
 } from './api.ts';
 import {
 	type BiliState,
@@ -283,9 +284,9 @@ async function syncVideo(
 		sessdata: config.sessdata,
 		signal,
 	});
-	let subtitleText = '';
+	let subtitleSegments: SubtitleSeg[] = [];
 	if (config.includeSubtitles) {
-		subtitleText = await fetchSubtitleText(bvid, info.cid, {
+		subtitleSegments = await fetchSubtitleSegments(bvid, info.cid, {
 			sessdata: config.sessdata,
 			signal,
 		});
@@ -303,7 +304,7 @@ async function syncVideo(
 			durationSeconds: info.durationSeconds,
 			favTime: favTime || Date.now(),
 		},
-		subtitleText,
+		subtitleSegments,
 	);
 	const isNew = options.isNew === true || state.videos[bvid] == null;
 	if (!isNew && entry.rc != null && rendered.hash === entry.rc) {

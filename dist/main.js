@@ -454,8 +454,8 @@ async function fetchVideoInfo(bvid, options) {
     cid: Number(data.cid ?? 0)
   };
 }
-async function fetchSubtitleText(bvid, cid, options) {
-  if (!cid) return "";
+async function fetchSubtitleSegments(bvid, cid, options) {
+  if (!cid) return [];
   const signed = await withWbi({
     bvid,
     cid: String(cid)
@@ -463,7 +463,7 @@ async function fetchSubtitleText(bvid, cid, options) {
   const player = await biliGet("/x/player/wbi/v2", signed, options);
   const list = player.subtitle?.subtitles ?? [];
   const url = list[0]?.subtitle_url;
-  if (!url) return "";
+  if (!url) return [];
   const subtitleUrl = url.startsWith("//") ? `https:${url}` : url;
   await pace(options.signal);
   const response = await fetch(subtitleUrl, {
@@ -474,8 +474,11 @@ async function fetchSubtitleText(bvid, cid, options) {
     signal: options.signal
   });
   const json = await response.json().catch(() => null);
-  const lines = (json?.body ?? []).map((item) => (item.content ?? "").trim()).filter(Boolean);
-  return lines.join("\n");
+  return (json?.body ?? []).map((item) => ({
+    from: Number(item.from ?? 0),
+    to: Number(item.to ?? 0),
+    text: (item.content ?? "").trim()
+  })).filter((seg) => seg.text.length > 0);
 }
 
 // src/bili/render.ts
@@ -489,26 +492,59 @@ function toRfc3339(ms) {
   if (!Number.isFinite(ms ?? NaN) || (ms ?? 0) <= 0) return null;
   return new Date(ms).toISOString();
 }
-function renderVideoDoc(info, subtitleText) {
-  const mmss = (seconds) => {
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
-    return `${m}:${String(s).padStart(2, "0")}`;
-  };
+function positionLabel(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor(total % 3600 / 60);
+  const s = total % 60;
+  const mm = h > 0 ? String(m).padStart(2, "0") : String(m);
+  return `${h > 0 ? `${h}:` : ""}${mm}:${String(s).padStart(2, "0")}`;
+}
+function videoUrl(bvid, tSeconds) {
+  const base = `https://www.bilibili.com/video/${bvid}`;
+  return tSeconds == null || tSeconds <= 0 ? base : `${base}?t=${Math.floor(tSeconds)}`;
+}
+function groupSubtitleParagraphs(segments) {
+  const GAP_SECONDS = 2.5;
+  const MAX_PARA_CHARS = 280;
+  const paragraphs = [];
+  let lastTo = null;
+  for (const seg of segments) {
+    const gap = lastTo == null ? Infinity : seg.from - lastTo;
+    const current = paragraphs.at(-1);
+    if (current == null || gap > GAP_SECONDS || current.text.length >= MAX_PARA_CHARS) {
+      paragraphs.push({
+        at: seg.from,
+        text: seg.text
+      });
+    } else {
+      current.text += seg.text;
+    }
+    lastTo = seg.to > seg.from ? seg.to : lastTo ?? seg.from;
+  }
+  return paragraphs;
+}
+function renderVideoDoc(info, subtitleSegments) {
   const parts = [
     `# ${info.title}`,
     ""
   ];
-  parts.push(`- UP \u4E3B\uFF1A${info.owner || "\u672A\u77E5"}`, `- \u65F6\u957F\uFF1A${mmss(info.durationSeconds)}`, `- \u6536\u85CF\uFF1A${(toRfc3339(info.favTime) ?? "\u672A\u77E5").slice(0, 10)}`, `- \u94FE\u63A5\uFF1Ahttps://www.bilibili.com/video/${info.bvid}`);
+  parts.push(`- UP \u4E3B\uFF1A${info.owner || "\u672A\u77E5"}`, `- \u65F6\u957F\uFF1A${positionLabel(info.durationSeconds)}`, `- \u6536\u85CF\uFF1A${(toRfc3339(info.favTime) ?? "\u672A\u77E5").slice(0, 10)}`, `- \u94FE\u63A5\uFF1A[\u25B6 \u5728 B \u7AD9\u6253\u5F00](${videoUrl(info.bvid)})`);
   if (info.desc.trim()) {
     parts.push("", `> ${info.desc.trim()}`);
   }
-  if (subtitleText.trim()) {
-    parts.push("", "## \u5B57\u5E55\u5168\u6587", "", subtitleText.trim());
+  if (subtitleSegments.length > 0) {
+    const paragraphs = groupSubtitleParagraphs(subtitleSegments);
+    parts.push("", "## \u5B57\u5E55\u5168\u6587", "", "> B \u7AD9 AI \u5B57\u5E55\u8BC6\u522B\u539F\u6587\uFF08\u65E0\u6807\u70B9\uFF09\uFF1B\u5DF2\u6309\u505C\u987F\u5206\u6BB5\uFF0C\u70B9\u6BB5\u9996\u65F6\u95F4\u6233\u8DF3\u5230\u89C6\u9891\u5BF9\u5E94\u4F4D\u7F6E\u3002", "");
+    for (const paragraph of paragraphs) {
+      const label = positionLabel(paragraph.at);
+      const link = `**[${label}](${videoUrl(info.bvid, paragraph.at)})**`;
+      parts.push(`${link} ${paragraph.text}`, "");
+    }
   } else {
     parts.push("", "\uFF08\u8BE5\u89C6\u9891\u6CA1\u6709\u53EF\u68C0\u7D22\u7684\u5B57\u5E55\uFF09");
   }
-  let content = parts.join("\n");
+  let content = parts.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
   if (content.length > MAX_DOC_CHARS) {
     content = `${content.slice(0, MAX_DOC_CHARS)}
 
@@ -750,9 +786,9 @@ async function syncVideo(ctx, bvid, favTime, updates, stats, options) {
     sessdata: config.sessdata,
     signal
   });
-  let subtitleText = "";
+  let subtitleSegments = [];
   if (config.includeSubtitles) {
-    subtitleText = await fetchSubtitleText(bvid, info.cid, {
+    subtitleSegments = await fetchSubtitleSegments(bvid, info.cid, {
       sessdata: config.sessdata,
       signal
     });
@@ -771,7 +807,7 @@ async function syncVideo(ctx, bvid, favTime, updates, stats, options) {
     owner: info.owner,
     durationSeconds: info.durationSeconds,
     favTime: favTime || Date.now()
-  }, subtitleText);
+  }, subtitleSegments);
   const isNew = options.isNew === true || state.videos[bvid] == null;
   if (!isNew && entry.rc != null && rendered.hash === entry.rc) {
     state.videos[bvid] = {

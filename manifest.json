@@ -1,7 +1,7 @@
 {
 	"id": "xiaolv-bilibili",
 	"name": "Bilibili 收藏",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"min_gety_app_version": "0.7.0",
 	"sync_version": 1,
 	"capabilities": [
@@ -28,11 +28,11 @@
 		"fields": [
 			{
 				"id": "sessdata",
-				"title": "B 站 SESSDATA Cookie",
+				"title": "B 站 SESSDATA Cookie（获取步骤见下方说明）",
 				"type": "password",
 				"required": true,
-				"placeholder": "浏览器 F12 → Application → Cookies → bilibili.com → SESSDATA",
-				"description": "用于读取你的收藏夹列表与视频字幕（只读 GET）。Cookie 过期后连接器会给出明确提示，届时到浏览器重新复制即可。"
+				"placeholder": "粘贴 SESSDATA 的值（不含「SESSDATA=」字样）",
+				"description": "获取步骤：① 电脑浏览器打开 bilibili.com 并登录；② 按 F12 打开开发者工具，顶部选 Application/应用（Firefox 选 存储）；③ 左侧 Cookies → https://www.bilibili.com；④ 找到名为 SESSDATA 的行，双击 Value 列复制整段值，粘贴到这里。仅用于只读读取你的收藏夹与视频字幕；一般 1–6 个月会过期，过期后连接器会明确提示，重新复制一次即可。"
 			},
 			{
 				"id": "include_subtitles",

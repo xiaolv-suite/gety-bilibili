@@ -1,6 +1,7 @@
-/** 收藏视频 → 可检索 Markdown 文档：元信息头 + 简介与字幕全文。 */
+/** 收藏视频 → 可检索 Markdown 文档：元信息头 + 简介与分段字幕。 */
 
 import type { WireDoc } from '@gety-ai/connector-sdk';
+import type { SubtitleSeg } from './api.ts';
 import { contentHash } from './state.ts';
 
 /** 单篇文档截断上限（字符）。 */
@@ -21,6 +22,50 @@ export function toRfc3339(ms: number | null): string | null {
 	return new Date(ms as number).toISOString();
 }
 
+/** 秒 → m:ss / h:mm:ss（视频内位置显示）。 */
+export function positionLabel(seconds: number): string {
+	const total = Math.max(0, Math.floor(seconds));
+	const h = Math.floor(total / 3600);
+	const m = Math.floor((total % 3600) / 60);
+	const s = total % 60;
+	const mm = h > 0 ? String(m).padStart(2, '0') : String(m);
+	return `${h > 0 ? `${h}:` : ''}${mm}:${String(s).padStart(2, '0')}`;
+}
+
+function videoUrl(bvid: string, tSeconds?: number): string {
+	const base = `https://www.bilibili.com/video/${bvid}`;
+	return tSeconds == null || tSeconds <= 0
+		? base
+		: `${base}?t=${Math.floor(tSeconds)}`;
+}
+
+/**
+ * 字幕段 → 可读段落：按停顿（句间 >2.5 秒）或每段 ≥280 字切分；
+ * AI 字幕原文无标点，分段是唯一的可读性手段；段首时间戳深链可在 B 站直接跳到该位置。
+ */
+export function groupSubtitleParagraphs(
+	segments: SubtitleSeg[],
+): Array<{ at: number; text: string }> {
+	const GAP_SECONDS = 2.5;
+	const MAX_PARA_CHARS = 280;
+	const paragraphs: Array<{ at: number; text: string }> = [];
+	let lastTo: number | null = null;
+	for (const seg of segments) {
+		const gap = lastTo == null ? Infinity : seg.from - lastTo;
+		const current = paragraphs.at(-1);
+		if (
+			current == null || gap > GAP_SECONDS ||
+			current.text.length >= MAX_PARA_CHARS
+		) {
+			paragraphs.push({ at: seg.from, text: seg.text });
+		} else {
+			current.text += seg.text;
+		}
+		lastTo = seg.to > seg.from ? seg.to : (lastTo ?? seg.from);
+	}
+	return paragraphs;
+}
+
 export interface RenderedVideo {
 	id: string;
 	title: string;
@@ -39,29 +84,36 @@ export function renderVideoDoc(
 		durationSeconds: number;
 		favTime: number;
 	},
-	subtitleText: string,
+	subtitleSegments: SubtitleSeg[],
 ): RenderedVideo {
-	const mmss = (seconds: number): string => {
-		const m = Math.floor(seconds / 60);
-		const s = seconds % 60;
-		return `${m}:${String(s).padStart(2, '0')}`;
-	};
 	const parts: string[] = [`# ${info.title}`, ''];
 	parts.push(
 		`- UP 主：${info.owner || '未知'}`,
-		`- 时长：${mmss(info.durationSeconds)}`,
+		`- 时长：${positionLabel(info.durationSeconds)}`,
 		`- 收藏：${(toRfc3339(info.favTime) ?? '未知').slice(0, 10)}`,
-		`- 链接：https://www.bilibili.com/video/${info.bvid}`,
+		`- 链接：[▶ 在 B 站打开](${videoUrl(info.bvid)})`,
 	);
 	if (info.desc.trim()) {
 		parts.push('', `> ${info.desc.trim()}`);
 	}
-	if (subtitleText.trim()) {
-		parts.push('', '## 字幕全文', '', subtitleText.trim());
+	if (subtitleSegments.length > 0) {
+		const paragraphs = groupSubtitleParagraphs(subtitleSegments);
+		parts.push(
+			'',
+			'## 字幕全文',
+			'',
+			'> B 站 AI 字幕识别原文（无标点）；已按停顿分段，点段首时间戳跳到视频对应位置。',
+			'',
+		);
+		for (const paragraph of paragraphs) {
+			const label = positionLabel(paragraph.at);
+			const link = `**[${label}](${videoUrl(info.bvid, paragraph.at)})**`;
+			parts.push(`${link} ${paragraph.text}`, '');
+		}
 	} else {
 		parts.push('', '（该视频没有可检索的字幕）');
 	}
-	let content = parts.join('\n');
+	let content = parts.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
 	if (content.length > MAX_DOC_CHARS) {
 		content = `${content.slice(0, MAX_DOC_CHARS)}\n\n> （文档过长，已截断。）`;
 	}
