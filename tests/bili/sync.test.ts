@@ -154,6 +154,63 @@ function standardHandlers(videoExtra: Record<string, unknown> = {}): Handler[] {
 	];
 }
 
+/** 观看历史接口桩：items 为 [bvid, view_at 秒] 数组，空数组=全出窗。 */
+function historyHandler(
+	items: Array<[string, number]>,
+): Handler {
+	return {
+		match: (url: string) => url.includes('/x/web-interface/history/search'),
+		status: 200,
+		body: {
+			code: 0,
+			data: {
+				list: items.map(([bvid, view_at]) => ({
+					history: { bvid, cid: 333 },
+					title: `历史-${bvid}`,
+					author_name: 'UP丙',
+					author_mid: 888,
+					view_at,
+					duration: 60,
+				})),
+				has_more: false,
+			},
+		},
+	};
+}
+
+/** 稍后再看接口桩：items 为 bvid 数组。 */
+function toviewHandler(items: string[]): Handler {
+	return {
+		match: (url: string) => url.includes('/x/v2/history/toview'),
+		status: 200,
+		body: {
+			code: 0,
+			data: {
+				count: items.length,
+				list: items.map((bvid) => ({ bvid, add_at: 1797000000 })),
+			},
+		},
+	};
+}
+
+/** BV3c（历史/稍后再看里的视频）的详情桩。 */
+const bV3cView: Handler = {
+	match: (url: string) => url.includes('/x/web-interface/view?bvid=BV3c'),
+	status: 200,
+	body: {
+		code: 0,
+		data: {
+			bvid: 'BV3c',
+			title: '历史视频丙',
+			desc: '来自观看历史',
+			owner: { name: 'UP丙', mid: 888 },
+			duration: 60,
+			pubdate: 1699000002,
+			cid: 333,
+		},
+	},
+};
+
 function ctx(
 	state: unknown,
 	overrides: Record<string, unknown> = {},
@@ -466,6 +523,145 @@ Deno.test('groupSubtitleParagraphs：停顿切段、超长切段、时间格式'
 	// 时间格式：小时进位。
 	assert.equal(positionLabel(321), '5:21');
 	assert.equal(positionLabel(3725), '1:02:05');
+});
+
+Deno.test('观看历史：收录进索引、与收藏同视频合并单文档、出窗后淘汰', async () => {
+	const now = Math.floor(Date.now() / 1000);
+	const day = 86_400;
+	const overrides = {
+		include_history: true,
+		history_since_days: 90,
+		history_max_items: 300,
+		max_videos_per_poll: 200,
+	};
+	// 第一轮：历史里有 BV3c（新看）和 BV1a（也收藏了）；BV2b 只有收藏。
+	let restore = installFetch([
+		bV3cView,
+		historyHandler([
+			['BV3c', now - day],
+			['BV1a', now - 2 * day],
+		]),
+		...standardHandlers(),
+	]);
+	let state: BiliState;
+	try {
+		const { batches, final } = await collect(runSync(ctx({}, overrides)));
+		state = final;
+		const doc = batches.flatMap((b) => b.updates).find((u) =>
+			u.kind === 'upsert' && u.doc.id === 'xiaolv-bilibili:video:BV3c'
+		);
+		assert.ok(doc && doc.kind === 'upsert', 'BV3c 应被收录');
+		assert.ok(
+			doc.doc.content?.includes('看过：') &&
+				doc.doc.content?.includes(
+					'UP 主：[UP丙](https://space.bilibili.com/888)',
+				),
+			'历史视频文档应有看过行与 UP 主链接',
+		);
+		const favDoc = batches.flatMap((b) => b.updates).find((u) =>
+			u.kind === 'upsert' && u.doc.id === 'xiaolv-bilibili:video:BV1a'
+		);
+		assert.ok(
+			favDoc && favDoc.kind === 'upsert' &&
+				favDoc.doc.content?.includes('收藏：') &&
+				favDoc.doc.content?.includes('看过：'),
+			'收藏+历史同视频合并单文档并双行标注',
+		);
+		assert.deepEqual(state.historyVids, ['BV3c', 'BV1a']);
+	} finally {
+		restore();
+	}
+	// 第二轮：BV3c 掉出 90 天窗口（历史只剩 BV1a）→ BV3c 文档删除；BV1a 因收藏保留。
+	const old = now - 91 * day;
+	restore = installFetch([
+		historyHandler([
+			['BV1a', old - day],
+		]),
+		...standardHandlers(),
+	]);
+	try {
+		const { batches, final } = await collect(runSync(ctx(state, overrides)));
+		assert.equal(
+			batches.flatMap((b) => b.updates).filter((u) => u.kind === 'delete')
+				.length,
+			1,
+			'只有 BV3c 出窗被删',
+		);
+		assert.ok(final.videos['BV1a'], 'BV1a 收藏+历史保留');
+		assert.ok(final.videos['BV2b'], 'BV2b 收藏保留');
+		assert.equal(final.videos['BV3c'], undefined);
+	} finally {
+		restore();
+	}
+});
+
+Deno.test('历史上限：max_items=1 只保留最近一条，超限不收录', async () => {
+	const now = Math.floor(Date.now() / 1000);
+	const day = 86_400;
+	const overrides = {
+		include_history: true,
+		history_since_days: 90,
+		history_max_items: 1,
+		max_videos_per_poll: 200,
+	};
+	const restore = installFetch([
+		bV3cView,
+		historyHandler([
+			['BV3c', now - day],
+			['BV1a', now - 2 * day],
+		]),
+		...standardHandlers(),
+	]);
+	try {
+		const { final } = await collect(runSync(ctx({}, overrides)));
+		assert.deepEqual(final.historyVids, ['BV3c'], '只保留最近 1 条');
+		// BV1a 虽掉出历史窗口，但仍被收藏引用，文档保留。
+		assert.ok(final.videos['BV1a'], 'BV1a 收藏保留');
+		assert.ok(final.videos['BV3c'], '上限内最新一条收录');
+	} finally {
+		restore();
+	}
+});
+
+Deno.test('稍后再看：收录、移出后删除、仍被收藏引用时保留', async () => {
+	const overrides = {
+		include_toview: true,
+		max_videos_per_poll: 200,
+	};
+	let restore = installFetch([
+		bV3cView,
+		toviewHandler(['BV3c', 'BV1a']),
+		...standardHandlers(),
+	]);
+	let state: BiliState;
+	try {
+		const { final } = await collect(runSync(ctx({}, overrides)));
+		state = final;
+		assert.deepEqual(state.toviewVids, ['BV3c', 'BV1a']);
+		assert.ok(state.videos['BV3c'], '稍后再看视频收录');
+	} finally {
+		restore();
+	}
+	// 第二轮：BV3c 移出稍后再看 → 删除；BV1a 移出但仍有收藏 → 保留。
+	restore = installFetch([toviewHandler([]), ...standardHandlers()]);
+	try {
+		const { batches, final } = await collect(runSync(ctx(state, overrides)));
+		const dels = batches.flatMap((b) => b.updates).filter((u) =>
+			u.kind === 'delete'
+		);
+		assert.equal(dels.length, 1, '只有 BV3c 被删');
+		assert.ok(
+			dels.every((u) =>
+				u.kind !== 'delete' ||
+				u.id === 'xiaolv-bilibili:video:BV3c'
+			),
+		);
+		assert.ok(final.videos['BV1a'], 'BV1a 收藏保留');
+		assert.equal(final.videos['BV3c'], undefined);
+		assert.deepEqual(final.toviewVids, []);
+	} finally {
+		restore();
+	}
 });
 
 Deno.test('网络挂起：请求超时中止本轮（不永久卡死 poll）', async () => {

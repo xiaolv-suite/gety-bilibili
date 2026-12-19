@@ -3,5 +3,9 @@
 export interface ManifestConfig {
 	sessdata: string;
 	include_subtitles: boolean;
+	include_history: boolean;
+	history_since_days: number;
+	history_max_items: number;
+	include_toview: boolean;
 	max_videos_per_poll: number;
 }

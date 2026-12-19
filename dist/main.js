@@ -17,6 +17,10 @@ function normalizeConfig(raw) {
     sessdata,
     includeSubtitles: config.include_subtitles !== false,
     maxVideosPerPoll: clampInt(config.max_videos_per_poll, 30, 1, 200),
+    includeHistory: config.include_history === true,
+    historySinceDays: clampInt(config.history_since_days, 90, 1, 3650),
+    historyMaxItems: clampInt(config.history_max_items, 300, 1, 5e3),
+    includeToview: config.include_toview === true,
     timeoutMs: clampInt(config.timeout_ms, 2e4, 100, 6e4)
   };
 }
@@ -30,6 +34,8 @@ function emptyState() {
     folders: {},
     videos: {},
     fails: {},
+    historyVids: [],
+    toviewVids: [],
     diag: {
       signature: null,
       updatedAt: null,
@@ -64,7 +70,9 @@ function normalizeState(raw) {
     videos[bvid] = {
       n: e.n,
       rc: typeof e.rc === "number" ? e.rc : null,
-      lr: typeof e.lr === "number" ? e.lr : 0
+      lr: typeof e.lr === "number" ? e.lr : 0,
+      favTime: typeof e.favTime === "number" ? e.favTime : 0,
+      viewAt: typeof e.viewAt === "number" ? e.viewAt : 0
     };
   }
   const fails = {};
@@ -79,6 +87,8 @@ function normalizeState(raw) {
     folders,
     videos,
     fails,
+    historyVids: Array.isArray(state.historyVids) ? state.historyVids.map(String) : [],
+    toviewVids: Array.isArray(state.toviewVids) ? state.toviewVids.map(String) : [],
     diag: normalizeDiag(state.diag)
   };
 }
@@ -478,6 +488,29 @@ async function fetchVideoInfo(bvid, options) {
     cid: Number(data.cid ?? 0)
   };
 }
+async function fetchHistoryPage(page, options) {
+  const signed = await withWbi({
+    pn: String(page),
+    ps: "20",
+    business: "archive"
+  }, options);
+  const data = await biliGet("/x/web-interface/history/search", signed, options);
+  const items = (data.list ?? []).map((item) => ({
+    bvid: String(item.history?.bvid ?? ""),
+    viewAtMs: Number(item.view_at ?? 0) * 1e3
+  })).filter((item) => item.bvid !== "");
+  return {
+    items,
+    hasMore: data.has_more === true
+  };
+}
+async function fetchToview(options) {
+  const data = await biliGet("/x/v2/history/toview", {}, options);
+  return (data.list ?? []).map((item) => ({
+    bvid: String(item.bvid ?? ""),
+    addedAtMs: Number(item.add_at ?? 0) * 1e3
+  })).filter((item) => item.bvid !== "");
+}
 async function fetchSubtitleSegments(bvid, cid, options) {
   if (!cid) return [];
   const signed = await withWbi({
@@ -555,7 +588,14 @@ function renderVideoDoc(info, subtitleSegments) {
     ""
   ];
   const upLink = info.ownerMid ? `[${info.owner || "\u672A\u77E5"}](https://space.bilibili.com/${info.ownerMid})` : info.owner || "\u672A\u77E5";
-  parts.push(`- UP \u4E3B\uFF1A${upLink}`, `- \u65F6\u957F\uFF1A${positionLabel(info.durationSeconds)}`, `- \u6536\u85CF\uFF1A${(toRfc3339(info.favTime) ?? "\u672A\u77E5").slice(0, 10)}`, `- \u94FE\u63A5\uFF1A[\u25B6 \u5728 B \u7AD9\u6253\u5F00](${videoUrl(info.bvid)})`);
+  parts.push(`- UP \u4E3B\uFF1A${upLink}`, `- \u65F6\u957F\uFF1A${positionLabel(info.durationSeconds)}`);
+  if (info.favTime > 0) {
+    parts.push(`- \u6536\u85CF\uFF1A${(toRfc3339(info.favTime) ?? "\u672A\u77E5").slice(0, 10)}`);
+  }
+  if (info.viewAt > 0) {
+    parts.push(`- \u770B\u8FC7\uFF1A${(toRfc3339(info.viewAt) ?? "\u672A\u77E5").slice(0, 10)}`);
+  }
+  parts.push(`- \u94FE\u63A5\uFF1A[\u25B6 \u5728 B \u7AD9\u6253\u5F00](${videoUrl(info.bvid)})`);
   if (info.desc.trim()) {
     parts.push("", `> ${info.desc.trim()}`);
   }
@@ -591,7 +631,7 @@ function renderVideoDoc(info, subtitleSegments) {
       owner: info.owner || null,
       owner_mid: info.ownerMid || null
     },
-    docUpdatedAt: toRfc3339(info.favTime)
+    docUpdatedAt: toRfc3339(Math.max(info.favTime, info.viewAt))
   };
 }
 function renderStatusDoc(state, fallbackNow) {
@@ -629,6 +669,7 @@ function renderStatusDoc(state, fallbackNow) {
 // src/bili/sync.ts
 var BATCH_SIZE = 50;
 var REFRESH_MIN_INTERVAL_MS = 30 * 60 * 1e3;
+var HISTORY_MAX_PAGES = 200;
 function rethrowFatal(error) {
   const isTimeout = error instanceof DOMException && error.name === "TimeoutError";
   if (error instanceof AuthError || error instanceof RateLimitError || isTimeout) {
@@ -673,29 +714,22 @@ async function* runSyncInner(ctx, nowIso) {
   };
   const mid = await fetchSelfMid(opts);
   const folders = await fetchFavFolders(mid, opts);
-  let removed = 0;
-  for (const [folderId, folder] of Object.entries(state.folders)) {
-    const live = folders.find((f) => String(f.id) === folderId);
-    if (!live) {
-      for (const bvid of folder.vids) {
-        const entry = state.videos[bvid];
-        if (entry && videoOnlyIn(state, bvid, folderId)) {
-          updates.push(del(docId(bvid)));
-          delete state.videos[bvid];
-          removed += 1;
-        }
-      }
-      delete state.folders[folderId];
-      continue;
-    }
-    if (live.mediaCount !== folder.mediaCount) {
-      folder.mediaCount = live.mediaCount;
-      folder.lastFavTime = 0;
-    }
-  }
-  stats.deleted += removed;
-  if (updates.length >= BATCH_SIZE) yield* flush(updates, state);
   const pending = [];
+  const pendingByBvid = /* @__PURE__ */ new Map();
+  const addPending = (item) => {
+    const existing = pendingByBvid.get(item.bvid);
+    if (!existing) {
+      pendingByBvid.set(item.bvid, item);
+      pending.push(item);
+      return;
+    }
+    if (item.favTime != null) {
+      existing.favTime = item.favTime;
+      existing.folderId = item.folderId ?? existing.folderId;
+    }
+    if (item.viewAt != null) existing.viewAt = item.viewAt;
+    existing.timeMs = Math.max(existing.timeMs, item.timeMs);
+  };
   const scanOldest = /* @__PURE__ */ new Map();
   for (const folder of folders) {
     const folderId = String(folder.id);
@@ -714,13 +748,13 @@ async function* runSyncInner(ctx, nowIso) {
         if (!folderState.vids.includes(item.bvid)) {
           folderState.vids.push(item.bvid);
         }
-        if (!pending.some((p) => p.bvid === item.bvid)) {
-          pending.push({
-            bvid: item.bvid,
-            favTime: item.favTime,
-            folderId
-          });
-        }
+        addPending({
+          bvid: item.bvid,
+          timeMs: item.favTime,
+          source: "fav",
+          folderId,
+          favTime: item.favTime
+        });
       }
       const oldest = items.at(-1)?.favTime ?? 0;
       if (oldest > cursor) cursor = oldest;
@@ -733,16 +767,98 @@ async function* runSyncInner(ctx, nowIso) {
     scanOldest.set(folderId, prev === 0 ? cursor : Math.min(prev, cursor));
     state.folders[folderId] = folderState;
   }
+  const historyKept = [];
+  if (config.includeHistory && !signal.aborted) {
+    const cutoff = Date.now() - config.historySinceDays * 864e5;
+    const seen = /* @__PURE__ */ new Set();
+    let stopped = false;
+    for (let page = 1; page <= HISTORY_MAX_PAGES && !stopped; page++) {
+      const { items, hasMore } = await fetchHistoryPage(page, opts);
+      if (items.length === 0) break;
+      for (const item of items) {
+        if (item.viewAtMs > 0 && item.viewAtMs < cutoff) {
+          stopped = true;
+          break;
+        }
+        if (seen.has(item.bvid)) continue;
+        seen.add(item.bvid);
+        if (historyKept.length >= config.historyMaxItems) {
+          stopped = true;
+          break;
+        }
+        historyKept.push(item.bvid);
+        addPending({
+          bvid: item.bvid,
+          timeMs: item.viewAtMs,
+          source: "history",
+          viewAt: item.viewAtMs
+        });
+      }
+      if (stopped || !hasMore) break;
+    }
+  }
+  const toviewKept = [];
+  if (config.includeToview && !signal.aborted) {
+    for (const item of await fetchToview(opts)) {
+      if (!toviewKept.includes(item.bvid)) toviewKept.push(item.bvid);
+      addPending({
+        bvid: item.bvid,
+        timeMs: item.addedAtMs,
+        source: "toview"
+      });
+    }
+  }
+  let removed = 0;
+  for (const [folderId, folder] of Object.entries(state.folders)) {
+    const live = folders.find((f) => String(f.id) === folderId);
+    if (!live) {
+      delete state.folders[folderId];
+      for (const bvid of folder.vids) {
+        if (state.videos[bvid] && unreferenced(state, bvid, historyKept, toviewKept)) {
+          updates.push(del(docId(bvid)));
+          delete state.videos[bvid];
+          removed += 1;
+        }
+      }
+      continue;
+    }
+    if (live.mediaCount !== folder.mediaCount) {
+      folder.mediaCount = live.mediaCount;
+      folder.lastFavTime = 0;
+    }
+  }
+  stats.deleted += removed;
+  if (updates.length >= BATCH_SIZE) yield* flush(updates, state);
+  for (const bvid of state.historyVids) {
+    if (!historyKept.includes(bvid) && state.videos[bvid] && unreferenced(state, bvid, historyKept, toviewKept)) {
+      updates.push(del(docId(bvid)));
+      delete state.videos[bvid];
+      stats.deleted += 1;
+    }
+  }
+  for (const bvid of state.toviewVids) {
+    if (!toviewKept.includes(bvid) && state.videos[bvid] && unreferenced(state, bvid, historyKept, toviewKept)) {
+      updates.push(del(docId(bvid)));
+      delete state.videos[bvid];
+      stats.deleted += 1;
+    }
+  }
+  state.historyVids = historyKept;
+  state.toviewVids = toviewKept;
+  if (updates.length >= BATCH_SIZE) yield* flush(updates, state);
   const nowMs = Date.now();
-  const newPending = pending.filter((item) => state.videos[item.bvid] == null).filter((item) => !inFailBackoff(state, item.bvid, nowMs)).sort((a, b) => b.favTime - a.favTime);
+  const newPending = pending.filter((item) => state.videos[item.bvid] == null).filter((item) => !inFailBackoff(state, item.bvid, nowMs)).sort((a, b) => b.timeMs - a.timeMs);
   const budget = newPending.slice(0, config.maxVideosPerPoll);
   const skippedByBudget = newPending.slice(config.maxVideosPerPoll);
   const addedNow = /* @__PURE__ */ new Set();
   for (const item of budget) {
     if (signal.aborted) break;
     try {
-      await syncVideo(ctx, item.bvid, item.favTime, updates, stats, {
-        isNew: state.videos[item.bvid] == null
+      await syncVideo(ctx, item.bvid, updates, stats, {
+        source: item.source,
+        favTime: item.favTime,
+        viewAt: item.viewAt,
+        isNew: true
       });
     } catch (error) {
       rethrowFatal(error);
@@ -753,6 +869,7 @@ async function* runSyncInner(ctx, nowIso) {
   }
   const skipMinByFolder = /* @__PURE__ */ new Map();
   for (const item of skippedByBudget) {
+    if (item.source !== "fav" || item.favTime == null) continue;
     const min = skipMinByFolder.get(item.folderId);
     if (min == null || item.favTime < min) {
       skipMinByFolder.set(item.folderId, item.favTime);
@@ -776,7 +893,9 @@ async function* runSyncInner(ctx, nowIso) {
     for (const bvid of candidates) {
       if (signal.aborted) break;
       try {
-        await syncVideo(ctx, bvid, 0, updates, stats, {});
+        await syncVideo(ctx, bvid, updates, stats, {
+          source: "refresh"
+        });
       } catch (error) {
         rethrowFatal(error);
         recordFailure(state, bvid, stats, error);
@@ -799,11 +918,12 @@ async function* runSyncInner(ctx, nowIso) {
     updates.push(upsert(doc));
   }
   yield* flush(updates, state, true);
-  console.log(`Bilibili: poll done; folders=${folders.length}; +${stats.added} ~${stats.updated} -${stats.deleted} =${stats.unchanged}; state ${estimateStateBytes(state)} bytes`);
+  console.log(`Bilibili: poll done; folders=${folders.length}; history=${historyKept.length}; toview=${toviewKept.length}; +${stats.added} ~${stats.updated} -${stats.deleted} =${stats.unchanged}; state ${estimateStateBytes(state)} bytes`);
 }
-function videoOnlyIn(state, bvid, folderId) {
-  for (const [id, folder] of Object.entries(state.folders)) {
-    if (id !== folderId && folder.vids.includes(bvid)) return false;
+function unreferenced(state, bvid, historyKept, toviewKept) {
+  if (historyKept.includes(bvid) || toviewKept.includes(bvid)) return false;
+  for (const folder of Object.values(state.folders)) {
+    if (folder.vids.includes(bvid)) return false;
   }
   return true;
 }
@@ -813,7 +933,7 @@ function recordFailure(state, bvid, stats, error) {
   const message = error instanceof Error ? error.message : String(error);
   console.warn(`Bilibili: video ${bvid} failed this round (retry after backoff): ${message}`);
 }
-async function syncVideo(ctx, bvid, favTime, updates, stats, options) {
+async function syncVideo(ctx, bvid, updates, stats, options) {
   const { config, state, signal } = ctx;
   if (signal.aborted) return;
   const info = await fetchVideoInfo(bvid, {
@@ -832,9 +952,17 @@ async function syncVideo(ctx, bvid, favTime, updates, stats, options) {
   const entry = state.videos[bvid] ?? {
     n: bvid,
     rc: null,
-    lr: 0
+    lr: 0,
+    favTime: 0,
+    viewAt: 0
   };
   entry.lr = Date.now();
+  if ((options.favTime ?? 0) > entry.favTime) {
+    entry.favTime = options.favTime;
+  }
+  if ((options.viewAt ?? 0) > entry.viewAt) {
+    entry.viewAt = options.viewAt;
+  }
   delete state.fails[bvid];
   const rendered = renderVideoDoc({
     bvid,
@@ -843,14 +971,17 @@ async function syncVideo(ctx, bvid, favTime, updates, stats, options) {
     owner: info.owner,
     ownerMid: info.ownerMid,
     durationSeconds: info.durationSeconds,
-    favTime: favTime || Date.now()
+    favTime: entry.favTime,
+    viewAt: entry.viewAt
   }, subtitleSegments);
   const isNew = options.isNew === true || state.videos[bvid] == null;
   if (!isNew && entry.rc != null && rendered.hash === entry.rc) {
     state.videos[bvid] = {
       n: rendered.title,
       rc: entry.rc,
-      lr: entry.lr
+      lr: entry.lr,
+      favTime: entry.favTime,
+      viewAt: entry.viewAt
     };
     stats.unchanged += 1;
     return;
@@ -858,7 +989,9 @@ async function syncVideo(ctx, bvid, favTime, updates, stats, options) {
   state.videos[bvid] = {
     n: rendered.title,
     rc: rendered.hash,
-    lr: entry.lr
+    lr: entry.lr,
+    favTime: entry.favTime,
+    viewAt: entry.viewAt
   };
   if (isNew) stats.added += 1;
   else stats.updated += 1;

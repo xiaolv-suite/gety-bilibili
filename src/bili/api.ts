@@ -364,6 +364,55 @@ export interface SubtitleSeg {
 	text: string;
 }
 
+export interface HistoryItem {
+	bvid: string;
+	viewAtMs: number;
+}
+
+/** 拉取一页观看历史（按观看时间倒序；business=archive 只看视频投稿）。 */
+export async function fetchHistoryPage(
+	page: number,
+	options: BiliOptions,
+): Promise<{ items: HistoryItem[]; hasMore: boolean }> {
+	const signed = await withWbi(
+		{ pn: String(page), ps: '20', business: 'archive' },
+		options,
+	);
+	const data = await biliGet<{
+		list?: Array<Record<string, unknown>> | null;
+		has_more?: boolean;
+	}>('/x/web-interface/history/search', signed, options);
+	const items = (data.list ?? [])
+		.map((item) => ({
+			bvid: String(
+				(item.history as Record<string, unknown> | undefined)?.bvid ?? '',
+			),
+			viewAtMs: Number(item.view_at ?? 0) * 1000,
+		}))
+		.filter((item) => item.bvid !== '');
+	return { items, hasMore: data.has_more === true };
+}
+
+export interface ToviewItem {
+	bvid: string;
+	addedAtMs: number;
+}
+
+/** 拉取稍后再看全量列表（B 站侧上限 512 条）。 */
+export async function fetchToview(
+	options: BiliOptions,
+): Promise<ToviewItem[]> {
+	const data = await biliGet<{
+		list?: Array<Record<string, unknown>> | null;
+	}>('/x/v2/history/toview', {}, options);
+	return (data.list ?? [])
+		.map((item) => ({
+			bvid: String(item.bvid ?? ''),
+			addedAtMs: Number(item.add_at ?? 0) * 1000,
+		}))
+		.filter((item) => item.bvid !== '');
+}
+
 /** 取视频字幕时间轴（无字幕/拉取失败返回空数组；字幕 JSON 在另一域名，带 Cookie 拉取）。 */
 export async function fetchSubtitleSegments(
 	bvid: string,

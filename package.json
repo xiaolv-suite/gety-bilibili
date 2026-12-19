@@ -1,7 +1,7 @@
 {
 	"name": "xiaolv-gety-bilibili",
-	"version": "0.1.2",
-	"description": "只读同步 B 站收藏夹：视频标题、UP 主、简介、时长、收藏时间与字幕全文索引为可检索 Markdown，按收藏时间增量、分轮预算、温和限速。Read-only sync of Bilibili favorite videos as searchable Markdown.",
+	"version": "0.2.0",
+	"description": "只读同步 B 站收藏夹，可选观看历史与稍后再看：视频标题、UP 主（可点进其空间）、简介、时长、收藏/观看时间与字幕全文索引为可检索 Markdown，按收藏时间增量、分轮预算、温和限速。Read-only sync of Bilibili favorites (optionally watch history and watch-later) as searchable Markdown.",
 	"license": "Apache-2.0",
 	"keywords": [
 		"gety",
@@ -29,7 +29,7 @@
 	"gety": {
 		"id": "xiaolv-bilibili",
 		"name": "Bilibili 收藏",
-		"version": "0.1.2",
+		"version": "0.2.0",
 		"min_gety_app_version": "0.7.0",
 		"sync_version": 1,
 		"capabilities": [
@@ -37,7 +37,7 @@
 		],
 		"entry": "dist/main.js",
 		"icon": "icon.svg",
-		"description": "只读同步 B 站收藏夹：视频标题、UP 主、简介、时长、收藏时间与字幕全文索引为可检索 Markdown，按收藏时间增量、分轮预算、温和限速。Read-only sync of Bilibili favorite videos as searchable Markdown.",
+		"description": "只读同步 B 站收藏夹，可选观看历史与稍后再看：视频标题、UP 主（可点进其空间）、简介、时长、收藏/观看时间与字幕全文索引为可检索 Markdown，按收藏时间增量、分轮预算、温和限速。Read-only sync of Bilibili favorites (optionally watch history and watch-later) as searchable Markdown.",
 		"author": {
 			"name": "xiaolv-suite",
 			"url": "https://github.com/xiaolv-suite"
@@ -68,6 +68,36 @@
 					"type": "checkbox",
 					"default_value": true,
 					"description": "有字幕（含 AI 字幕）的视频把字幕全文编入文档，视频内容可全文检索；关闭后只收录标题/简介等元信息。"
+				},
+				{
+					"id": "include_history",
+					"title": "收录观看历史",
+					"type": "checkbox",
+					"default_value": false,
+					"description": "勾选后把观看历史里的视频也编入索引（含字幕全文）；默认关闭。请配合下面两项控制范围，避免无限增长。"
+				},
+				{
+					"id": "history_since_days",
+					"title": "历史时间范围（天）",
+					"type": "number",
+					"default_value": 90,
+					"placeholder": "90",
+					"description": "只收录最近 N 天内看过的视频（1–3650）；超出窗口的视频会从索引中移除。"
+				},
+				{
+					"id": "history_max_items",
+					"title": "历史上限（条）",
+					"type": "number",
+					"default_value": 300,
+					"placeholder": "300",
+					"description": "最多保留最近 N 条（1–5000）；超出部分按时间从新到旧淘汰出索引。"
+				},
+				{
+					"id": "include_toview",
+					"title": "收录稍后再看",
+					"type": "checkbox",
+					"default_value": false,
+					"description": "稍后再看列表全量编入索引；移出稍后再看后对应索引自动删除。"
 				},
 				{
 					"id": "max_videos_per_poll",

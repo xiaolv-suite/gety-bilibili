@@ -86,7 +86,10 @@ export function renderVideoDoc(
 		owner: string;
 		ownerMid?: number;
 		durationSeconds: number;
+		/** 收藏时间（ms；0 = 未收藏）。 */
 		favTime: number;
+		/** 最近观看时间（ms；0 = 不在历史窗口内）。 */
+		viewAt: number;
 	},
 	subtitleSegments: SubtitleSeg[],
 ): RenderedVideo {
@@ -97,9 +100,14 @@ export function renderVideoDoc(
 	parts.push(
 		`- UP 主：${upLink}`,
 		`- 时长：${positionLabel(info.durationSeconds)}`,
-		`- 收藏：${(toRfc3339(info.favTime) ?? '未知').slice(0, 10)}`,
-		`- 链接：[▶ 在 B 站打开](${videoUrl(info.bvid)})`,
 	);
+	if (info.favTime > 0) {
+		parts.push(`- 收藏：${(toRfc3339(info.favTime) ?? '未知').slice(0, 10)}`);
+	}
+	if (info.viewAt > 0) {
+		parts.push(`- 看过：${(toRfc3339(info.viewAt) ?? '未知').slice(0, 10)}`);
+	}
+	parts.push(`- 链接：[▶ 在 B 站打开](${videoUrl(info.bvid)})`);
 	if (info.desc.trim()) {
 		parts.push('', `> ${info.desc.trim()}`);
 	}
@@ -140,7 +148,7 @@ export function renderVideoDoc(
 			owner: info.owner || null,
 			owner_mid: info.ownerMid || null,
 		},
-		docUpdatedAt: toRfc3339(info.favTime),
+		docUpdatedAt: toRfc3339(Math.max(info.favTime, info.viewAt)),
 	};
 }
 

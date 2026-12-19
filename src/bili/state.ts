@@ -16,6 +16,10 @@ export interface VideoEntry {
 	rc: number | null;
 	/** 上次内容刷新时间（epoch ms，round-robin 排序用）。 */
 	lr: number;
+	/** 收藏时间（epoch ms；0 = 未收藏）。 */
+	favTime: number;
+	/** 最近观看时间（epoch ms；0 = 不在历史窗口内）。 */
+	viewAt: number;
 }
 
 export interface SyncDiag {
@@ -38,6 +42,10 @@ export interface BiliState {
 	videos: Record<string, VideoEntry>;
 	/** 近期拉取失败的视频（bvid → 上次失败 epoch ms），退避期内跳过。 */
 	fails: Record<string, number>;
+	/** 观看历史窗口内当前保留的 bvid（开关关闭时为空）。 */
+	historyVids: string[];
+	/** 稍后再看列表当前的 bvid（开关关闭时为空）。 */
+	toviewVids: string[];
 	diag: SyncDiag;
 }
 
@@ -52,6 +60,8 @@ export function emptyState(): BiliState {
 		folders: {},
 		videos: {},
 		fails: {},
+		historyVids: [],
+		toviewVids: [],
 		diag: {
 			signature: null,
 			updatedAt: null,
@@ -95,6 +105,8 @@ export function normalizeState(raw: unknown): BiliState {
 			n: e.n,
 			rc: typeof e.rc === 'number' ? e.rc : null,
 			lr: typeof e.lr === 'number' ? e.lr : 0,
+			favTime: typeof e.favTime === 'number' ? e.favTime : 0,
+			viewAt: typeof e.viewAt === 'number' ? e.viewAt : 0,
 		};
 	}
 	const fails: Record<string, number> = {};
@@ -109,6 +121,12 @@ export function normalizeState(raw: unknown): BiliState {
 		folders,
 		videos,
 		fails,
+		historyVids: Array.isArray(state.historyVids)
+			? state.historyVids.map(String)
+			: [],
+		toviewVids: Array.isArray(state.toviewVids)
+			? state.toviewVids.map(String)
+			: [],
 		diag: normalizeDiag(state.diag),
 	};
 }
